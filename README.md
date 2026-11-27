@@ -148,7 +148,7 @@ the same computer.
 | `POST /sessions` `{model, rank (0 Easy to 4 Expert+) or ranks: [r, ...], mode: "file" or "live", hop, lookahead}` | a session `{id, ...}` |
 | `POST /sessions/ID/file[?name=song.mp3]`, the song file's bytes (file mode) | `{heard, sampleRate, decoder}`: decoded and analysed as in training, so the map is the same whichever app sends it |
 | `POST /sessions/ID/audio[?final=1]`, mono float32 samples at `sampleRate` (live, or file mode without a file) | `{heard}`, at once: the samples are queued for the writer |
-| `GET /sessions/ID?since=N[&since_<rank>=N]` | `{heard, written (seconds), njs, bpm, stepSeconds, objects from N on, next, done, error, ranks, stepSecondsPerRank, levels}` |
+| `GET /sessions/ID?since=N[&since_<rank>=N][&wait=S]` | `{heard, written (seconds), njs, bpm, stepSeconds, objects from N on, next, done, error, ranks, stepSecondsPerRank, levels}` |
 | `DELETE /sessions/ID` | the session ends |
 
 - **Objects:** each is `{t (seconds), kind: note, bomb or wall, x, y}`, plus `c, d` for
@@ -179,6 +179,11 @@ the same computer.
 - **Audio in:** an audio request is answered as soon as its samples are queued, never
   waiting for a step; the writer adds them to the spectrogram before its next step.
   `heard` counts every sample received.
+- **Reading as soon as a hop is written:** a read answers at once with what is written so
+  far. With `wait=S` (up to 10 s) it first waits until the writer has taken in all the
+  audio sent before the read and written as far as that audio allows (or the song is
+  done), so a client can send a second of audio, read with `wait=1` and get that second's
+  hop the moment it exists.
 - **Speed:** on an Apple M1 Max, bluered base takes 0.1 to 0.6 s per 1-second hop.
 - **What a live app needs to allow:** a target must exist before an app shows it, so the
   delay between music in and music out has to cover the hop, the lookahead, the step's

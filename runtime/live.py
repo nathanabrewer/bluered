@@ -37,7 +37,10 @@ The service (127.0.0.1 only; answers pages served from this computer):
                                   the objects from index N on, done (all of
                                   the first rank); levels: each rank's
                                   written, objects (from ?since_<rank>=N, or
-                                  since=N1,N2,... one per rank), next, njs
+                                  since=N1,N2,... one per rank), next, njs.
+                                  &wait=S: first wait up to S seconds (10 at
+                                  most) until all the audio sent before the
+                                  read is written as far as it allows
     DELETE /sessions/ID
 
 Models come from one of:
@@ -76,6 +79,7 @@ SILENCE = float(np.log(1e-6))
 CTX = int(T.CONTEXT * T.TICKS)
 WINDOW = T.N_TIME
 MAX_SECONDS = 20 * 60          # a session holds at most this much audio
+MAX_WAIT = 10.0                # the longest a read may wait for the writer (?wait=)
 MAX_FILE_BYTES = 128 * 1024 * 1024   # the headsets' song size limit
 AUDIO_TYPES = {".mp3", ".ogg", ".egg", ".wav", ".flac", ".m4a", ".aac", ".opus"}
 IDLE_SECONDS = 15 * 60         # sessions nobody reads for this long are dropped
@@ -335,7 +339,9 @@ class Session:
     step writes; `state` is small and never held while writing. Audio from a
     client goes on a queue under `state` and the client is answered at once;
     the writer takes the queue into the spectrogram before each step. Reads
-    see the published levels under `state`."""
+    see the published levels under `state`; a read may wait (wait_settled)
+    until the writer has written all that the audio received before it
+    allows."""
 
     def __init__(self, sid, model_id, writers, mode, hop, lookahead):
         self.id, self.model_id, self.mode = sid, model_id, mode
@@ -344,7 +350,11 @@ class Session:
         self.hop = int(round(hop * T.TICKS))
         self.lookahead = int(round(lookahead * T.TICKS))
         self.mel, self.lock, self.state = Mel(), threading.Lock(), threading.Lock()
+        self.changed = threading.Condition(self.state)
         self.pending, self.pending_final, self.received = [], False, 0
+        # Audio requests counted in, taken into the spectrogram, and taken
+        # when the writer last found nothing more to write.
+        self.arrivals, self.taken, self.settled = 0, 0, 0
         self.error, self.bpm, self.touched = None, None, time.time()
         self.step_seconds, self.finished = 0.0, False
         self.tempo_asked = False
@@ -362,14 +372,32 @@ class Session:
             if len(x):
                 self.pending.append(x)
             self.received += len(x)
+            self.arrivals += 1
             self.pending_final = self.pending_final or final
             return self.received / SR
+
+    def wait_settled(self, seconds):
+        """(a reader, holding `state`) Wait up to `seconds` until the writer has
+        taken in every audio request that arrived before this call and
+        written all that it allows (or the song is done, or failed)."""
+        target, end = self.arrivals, time.time() + seconds
+        while self.settled < target and not self.finished and not self.error:
+            left = end - time.time()
+            if left <= 0:
+                return
+            self.changed.wait(left)
+
+    def fail(self, why):
+        """(the writer) Stop the session with `why` for the page."""
+        with self.state:
+            self.error = why
+            self.changed.notify_all()
 
     def take_audio(self):
         """(the writer, under `lock`) The queued samples into the spectrogram."""
         with self.state:
             pieces, final = self.pending, self.pending_final
-            self.pending = []
+            self.pending, self.taken = [], self.arrivals
         if pieces or (final and not self.mel.final):
             x = pieces[0] if len(pieces) == 1 else np.concatenate(pieces) if pieces else np.zeros(0, np.float32)
             self.mel.add(x, final)
@@ -390,9 +418,11 @@ class Session:
         return self.mel.final and self.writer.written >= len(self.mel.frames)
 
     def settle(self):
-        """(the writer) Publish whether the song is written to its end."""
+        """(the writer, under `lock`, with nothing ready to write) Publish that
+        the audio taken so far is all written, and whether the song is."""
         with self.state:
-            self.finished = self.done
+            self.finished, self.settled = self.done, self.taken
+            self.changed.notify_all()
 
     def step(self, keep_end):
         """(the writer, under `lock`) Write [written, keep_end) at every rank:
@@ -421,6 +451,7 @@ class Session:
                 lv.written, lv.njs, lv.step_seconds = lv.writer.written, lv.writer.njs, seconds
             self.step_seconds = time.time() - t0
             self.finished = self.done
+            self.changed.notify_all()
 
 
 def tempo(samples):
@@ -511,7 +542,7 @@ class Service:
                             clip = s.mel.samples[-SR * 60:].copy()
                             threading.Thread(target=lambda s=s, clip=clip: setattr(s, "bpm", tempo(clip)), daemon=True).start()
                     except Exception as e:  # noqa: BLE001 - reported to the page
-                        s.error = f"{type(e).__name__}: {e}"
+                        s.fail(f"{type(e).__name__}: {e}")
                     busy = True
             if not busy:
                 self.wake.wait(0.05)
@@ -605,11 +636,18 @@ def handler(service):
                 s = self.session(parts)
                 if not s:
                     return self.reply(404, {"error": "no such session"})
+                query = parse_qs(u.query)
                 try:
-                    since, sinces = service.sinces(s, parse_qs(u.query))
+                    since, sinces = service.sinces(s, query)
+                    wait = min(max(float(query.get("wait", ["0"])[0] or 0), 0.0), MAX_WAIT)
                 except ValueError:
-                    return self.reply(400, {"error": "since is a number (or one per rank, comma-separated); since_<rank> a number"})
+                    return self.reply(400, {"error": "since is a number (or one per rank, comma-separated), since_<rank> "
+                                                     "a number, wait seconds"})
                 with s.state:
+                    if wait > 0:
+                        # Everything the audio sent before this read allows,
+                        # as soon as it is written.
+                        s.wait_settled(wait)
                     body = service.status(s, since, sinces)
                 return self.reply(200, body)
             self.reply(404, {"error": "not found"})
@@ -643,10 +681,14 @@ def handler(service):
                     frames = P.mel_of(np.asarray(y, np.float32))[0].astype(np.float32)
                     with s.lock:
                         with s.state:
-                            if s.received > 0:
-                                return self.reply(409, {"error": "this session has its audio already"})
-                            s.received = len(y)
-                        s.mel.set_whole(y, frames)
+                            had = s.received > 0
+                            if not had:
+                                s.received, s.arrivals = len(y), s.arrivals + 1
+                                s.taken = s.arrivals
+                        if not had:
+                            s.mel.set_whole(y, frames)
+                    if had:
+                        return self.reply(409, {"error": "this session has its audio already"})
                     service.wake.set()
                     return self.reply(200, {"heard": round(s.mel.seconds, 3), "sampleRate": SR,
                                             "decoder": f"librosa {librosa.__version__}"})

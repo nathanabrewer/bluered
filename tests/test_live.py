@@ -18,8 +18,9 @@ checkpoint; SONG_AUDIO any song file librosa reads.
 5. Several ranks in one session: through the service, a session of ranks
    1, 3 and 4 fed the song's whole seconds writes, at every rank, exactly
    the objects a session of that rank alone writes for the same feed; each
-   rank's objects read in parts with since_<rank> add up to the whole; and
-   no audio request waits for a step.
+   rank's objects read in parts with since_<rank> add up to the whole; no
+   audio request waits for a step; and a read with ?wait= answers once the
+   writer has caught up with the audio sent before it.
 """
 import os
 import sys
@@ -160,6 +161,12 @@ def multi_rank(model, dev, y, ranks=(1, 3, 4)):
         finally:
             if held:
                 held.release()
+        if k == 5:
+            # A read with ?wait= answers once the writer has written all
+            # that the audio sent before it allows.
+            waited = req("GET", f"/sessions/{multi['id']}?since={10 ** 6}&wait=10")
+            assert caught_up(multi["id"]), "a read with wait answered before the writer had caught up"
+            assert waited["written"] == service.sessions[multi["id"]].writer.written / 100
         while not all(caught_up(sid) for sid in sids):
             time.sleep(0.01)
         # Read the new objects: since_<rank> on even seconds, one since per rank on odd ones.
