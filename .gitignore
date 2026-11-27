@@ -1,0 +1,5 @@
+models/
+maps/
+__pycache__/
+*.pyc
+.DS_Store

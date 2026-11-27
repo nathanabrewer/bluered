@@ -1,0 +1,4 @@
+torch>=2.1
+numpy
+librosa>=0.10
+safetensors

@@ -1,0 +1,45 @@
+{
+ "format": "bluered-map-maker/1",
+ "release": "bluered-v1",
+ "source": "https://github.com/nathanabrewer/bluered/releases/tag/bluered-v1",
+ "default": "bluered-base",
+ "models": [
+  {
+   "id": "bluered-small",
+   "label": "bluered small",
+   "version": "1",
+   "file": "bluered-small-v1.safetensors",
+   "parameters": 26537664,
+   "bytes": 106170872,
+   "sha256": "1f078f5e8aefb8c94eaa12b05ca1bb5c9af397c78cc6e9da863e9e22eecf8312",
+   "url": "https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/bluered-small-v1.safetensors",
+   "licence": "bluered weights licence v1: personal, non-commercial use; no redistribution (https://github.com/nathanabrewer/bluered/blob/main/WEIGHTS-LICENSE.md)",
+   "trained_on": "Maps by community mappers for 5,145 songs, the best-rated first (curated or ranked maps, or maps by verified mappers rated 80% or better; maps made by AI left out). The file holds no maps or audio."
+  },
+  {
+   "id": "bluered-base",
+   "label": "bluered base",
+   "version": "1",
+   "file": "bluered-base-v1.safetensors",
+   "parameters": 61302976,
+   "bytes": 245238656,
+   "sha256": "3abc55016cb8dca182999f9af82b55e17ce776c42e0ac4369fe8d04bc211ef3c",
+   "url": "https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/bluered-base-v1.safetensors",
+   "licence": "bluered weights licence v1: personal, non-commercial use; no redistribution (https://github.com/nathanabrewer/bluered/blob/main/WEIGHTS-LICENSE.md)",
+   "trained_on": "30,615 maps by community mappers (curated or ranked maps, or maps by verified mappers rated 80% or better; maps made by AI left out). The file holds no maps or audio."
+  },
+  {
+   "id": "bluered-large",
+   "label": "bluered large",
+   "version": "1",
+   "file": "bluered-large-v1.safetensors",
+   "parameters": 202742976,
+   "bytes": 811011552,
+   "sha256": "e2495385951dc3a08cda00800fc96f886c091423f51acfea007b94710cedb90a",
+   "url": "https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/bluered-large-v1.safetensors",
+   "licence": "bluered weights licence v1: personal, non-commercial use; no redistribution (https://github.com/nathanabrewer/bluered/blob/main/WEIGHTS-LICENSE.md)",
+   "trained_on": "30,593 maps by community mappers (curated or ranked maps, or maps by verified mappers rated 80% or better; maps made by AI left out). The file holds no maps or audio."
+  }
+ ],
+ "licence": "bluered weights licence v1: personal, non-commercial use; no redistribution (https://github.com/nathanabrewer/bluered/blob/main/WEIGHTS-LICENSE.md)"
+}

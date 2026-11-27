@@ -1,0 +1,3 @@
+3abc55016cb8dca182999f9af82b55e17ce776c42e0ac4369fe8d04bc211ef3c  bluered-base-v1.safetensors
+e2495385951dc3a08cda00800fc96f886c091423f51acfea007b94710cedb90a  bluered-large-v1.safetensors
+1f078f5e8aefb8c94eaa12b05ca1bb5c9af397c78cc6e9da863e9e22eecf8312  bluered-small-v1.safetensors

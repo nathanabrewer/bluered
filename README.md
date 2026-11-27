@@ -1,0 +1,172 @@
+# bluered map makers, version 1
+
+**bluered small, base and large** write rhythm-game maps from music. Given a song's
+audio and a difficulty, they write a whole level: the moment, colour, lane, row and cut
+direction of every target, plus bombs, walls and a note speed.
+
+These weights are offered for download under the terms in [Licence](#licence). They
+are not open weights.
+
+## Download
+
+From the [bluered-v1 release](https://github.com/nathanabrewer/bluered/releases/tag/bluered-v1):
+
+- [bluered-base-v1.safetensors](https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/bluered-base-v1.safetensors) (245 MB): start here.
+- [bluered-small-v1.safetensors](https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/bluered-small-v1.safetensors) (106 MB).
+- [bluered-large-v1.safetensors](https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/bluered-large-v1.safetensors) (811 MB).
+- [models.json](https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/models.json) and [SHA256SUMS.txt](https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/SHA256SUMS.txt).
+
+## The files
+
+| File | Parameters | Size | SHA-256 |
+|---|---|---|---|
+| `bluered-small-v1.safetensors` | 26.5 M | 106 MB | `1f078f5e8aefb8c94eaa12b05ca1bb5c9af397c78cc6e9da863e9e22eecf8312` |
+| `bluered-base-v1.safetensors` | 61.3 M | 245 MB | `3abc55016cb8dca182999f9af82b55e17ce776c42e0ac4369fe8d04bc211ef3c` |
+| `bluered-large-v1.safetensors` | 202.7 M | 811 MB | `e2495385951dc3a08cda00800fc96f886c091423f51acfea007b94710cedb90a` |
+
+- `SHA256SUMS.txt` lists the same hashes in `sha256sum` format.
+- `models.json` describes the three for apps that download one: id, label, file, size,
+  sha256, download address, licence and what each was trained on.
+- Each file is in the safetensors format: plain tensors, so loading one runs no code.
+- Its metadata gives:
+  - the format (`bluered-map-maker/1`);
+  - the model's shape;
+  - the audio settings its spectrograms use;
+  - a fingerprint of the token vocabulary, so a runtime with different tokens refuses
+    the file.
+- The files hold no maps, no audio and nothing from training except the network itself.
+
+**Which one:** base is the one to start with. It scores as well as large at a third of
+the size, and writes a minute of map in about 15 s on an Apple M1 Max.
+
+## What goes in, what comes out
+
+- **In:** mono audio at 24 kHz, as a log-mel spectrogram: 96 bands from 20 Hz to 12 kHz,
+  a 2048-point FFT and a 10 ms hop. It is read in 8-second windows.
+- **Out:** a sequence of tokens, in 10 ms steps:
+  - first, a predicted note speed;
+  - targets: colour 0 or 1, lane 0-3, row 0-2 and cut direction 0-8 (8 is any direction);
+  - bombs: lane and row;
+  - walls: lane, width, row, height and duration;
+  - lane rotation, on 360° and 90° levels.
+- **Asked for:** a difficulty (Easy, Normal, Hard, Expert or Expert+) and a characteristic
+  (Standard, one-handed, No Arrows, 360°, 90° or Legacy).
+- **How it writes:** window by window. The first 2 seconds of each window carry the
+  targets already written, so the map flows on from one window into the next.
+- **Sampling:** temperature 0.9 and top-p 0.95, with playability guard rails:
+  - a minimum time between one hand's targets, by difficulty;
+  - at most one wall a second;
+  - bombs only when both hands are free.
+- **Live:** it also writes while the music arrives, in short hops a little behind it
+  (see [The local service](#the-local-service)).
+
+## The models
+
+All three are encoder-decoder transformers: an audio encoder over the spectrogram
+window and a token decoder that writes the map.
+
+| | Layers (encoder + decoder) | Width | Heads | Trained |
+|---|---|---|---|---|
+| bluered small | 6 + 6 | 384 | 6 | 20 min on one RTX 4090 |
+| bluered base | 8 + 8 | 512 | 8 | 180 min: 68 on one RTX 4090, then 112 on one A100 80 GB, resumed |
+| bluered large | 12 + 12 | 768 | 12 | 165 min on one H100 |
+
+## What they learned from
+
+- **The maps:** made by community mappers for their songs. Only curated or ranked maps,
+  or maps by verified mappers rated 80 % or better, were used, and maps made by AI were
+  left out.
+  - bluered base learned from 30,615 maps and bluered large from 30,593.
+  - bluered small learned from those of 5,145 songs, the best-rated first.
+- **Held out:** 16 songs with maps by expert community mappers were held out from all
+  training. The scores below are on them.
+- **Ownership:** the songs belong to their artists and the maps to their mappers. Neither
+  is included in these files.
+
+## How well they do
+
+The scores are on the 16 held-out songs, at Expert and Expert+, so 32 maps each. Each
+generated map is scored against the community mapper's map of the same song.
+- **Timing F1:** targets at the right moments, within 30 ms.
+- **Colour F1:** the right moment and the right hand.
+
+| | Timing F1 | Colour F1 |
+|---|---|---|
+| bluered base | 0.66 | 0.42 |
+| bluered large | 0.64 | 0.40 |
+| bluered small | 0.37 | 0.21 |
+| InfernoSaber v2, an open-source map maker, given each real map's note density | 0.53 | 0.32 |
+
+- **What the scores mean:** they reward matching one mapper's choices. A map can differ
+  and still be good, so look at the maps too.
+- **Weakest:** placement and cut direction. bluered base agrees with the mapper on about
+  18 % of lanes and rows and 20 % of cut directions.
+- **Flow:** by every flow rule tried, the maps are as clean as the mappers' (0 to 0.2
+  flow breaks per 100 swings), but more monotone: more straight back-and-forth, fewer
+  90° turns.
+
+## Limitations
+
+- **Song structure:** the models hear 8 seconds at a time with 2 seconds of the map
+  before it, so they know nothing of a song's larger shape: builds, drops, the second
+  chorus.
+- **Live:** hops write with less of the future in hand. The shorter the lookahead, the
+  more the model reads the missing music as the song ending.
+- **Not yet:** lights, chains, arcs and difficulty-specific styles beyond what the
+  difficulty token gives.
+- **Feel:** the scores are against held-out maps, but players have not yet tested the
+  maps at any scale.
+
+## Run it
+
+Python 3.10 or newer. The runtime is in `runtime/`. Any machine works: CPU, Apple
+silicon (MPS) or CUDA. ffmpeg, if installed, converts songs to Ogg Vorbis for the map
+folder.
+
+    pip install -r runtime/requirements.txt
+    # put the downloaded files and models.json in models/, then:
+    # a map folder (Info.dat, the level and the song) for one song:
+    python3 -I runtime/generate.py --ckpt models/bluered-base-v1.safetensors --audio song.mp3 \
+        --title "Title" --artist "Artist" --diff ExpertPlus
+    # the local service for apps and web pages on the same computer:
+    python3 -I runtime/live.py serve
+
+The service offers the files in `models/` (or `--model-dir FOLDER`) that the release's
+`models.json` lists. It checks each file against the manifest's sha256 before offering
+it, and refuses one that differs or that the manifest doesn't list.
+
+## The local service
+
+`live.py serve` listens on `http://127.0.0.1:8830` only, and answers pages served from
+the same computer.
+
+| Request | Answer |
+|---|---|
+| `GET /health` | `{sampleRate, models: [{id, label, private, sha256, release, licence, trained_on}], default}` |
+| `POST /sessions` `{model, rank (0 Easy to 4 Expert+), mode: "file" or "live", hop, lookahead}` | a session `{id, ...}` |
+| `POST /sessions/ID/file[?name=song.mp3]`, the song file's bytes (file mode) | `{heard, sampleRate, decoder}`: decoded and analysed as in training, so the map is the same whichever app sends it |
+| `POST /sessions/ID/audio[?final=1]`, mono float32 samples at `sampleRate` (live, or file mode without a file) | `{heard}` |
+| `GET /sessions/ID?since=N` | `{heard, written (seconds), njs, bpm, stepSeconds, objects from N on, next, done, error}` |
+| `DELETE /sessions/ID` | the session ends |
+
+- **Objects:** each is `{t (seconds), kind: note, bomb or wall, x, y}`, plus `c, d` for
+  targets and `w, h, dur` for walls.
+- **File mode:** writes 6-second windows, the same map as `generate.py`.
+- **Live mode:** writes `hop` seconds (0.25-6) once it has heard `lookahead` seconds past
+  them, with hop + lookahead at most 6.
+- **Speed:** on an Apple M1 Max, bluered base takes 0.1 to 0.6 s per 1-second hop.
+- **What a live app needs to allow:** a target must exist before an app shows it, so the
+  delay between music in and music out has to cover the hop, the lookahead, the step's
+  work and the app's own view ahead.
+
+## Licence
+
+- **The weights:** the [bluered weights licence, version 1](WEIGHTS-LICENSE.md). In
+  short, personal, non-commercial use on your own devices; no redistribution, so link
+  to the release page instead; the maps you make are yours.
+- **The code:** MIT (`LICENSE`).
+
+## Credits
+
+InfernoSaber is by fred-brenner (MIT licence). It is used here only as the comparison in
+the table above.
