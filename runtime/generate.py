@@ -136,8 +136,11 @@ def window_mel(mel, start):
 
 
 @torch.no_grad()
-def predict_njs(model, mel, rank, char, dev, C):
-    memory = model.encode(torch.tensor(window_mel(mel, 0), device=dev).unsqueeze(0))
+def predict_njs(model, mel, rank, char, dev, C, memory=None):
+    """The note speed from the song's first window; `memory`: that window's
+    encoding already made (model.encode), shared by several difficulties."""
+    if memory is None:
+        memory = model.encode(torch.tensor(window_mel(mel, 0), device=dev).unsqueeze(0))
     header = torch.tensor([T.header(rank, char, 16)[:3]], device=dev)
     logits = model.decode(memory, header)[0, -1].float().cpu()
     return int(T.NAMES[int(logits.masked_fill(~C["njs"], float("-inf")).argmax())][4:])

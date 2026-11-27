@@ -129,28 +129,41 @@ class MapModel(nn.Module):
         return self.head(self.dec_norm(x))
 
     @torch.no_grad()
-    def generate(self, mel, prefix, max_new=600, temperature=0.9, top_p=0.95, allow=None, cache=True):
+    def hear(self, mel):
+        """One window's audio as every decoder reads it: the encoding and each
+        layer's keys and values over it. Several difficulties of the same
+        window can share it (generate(heard=...)): it depends on the audio
+        alone, not on the tokens."""
+        self.eval()
+        memory = self.encode(mel.unsqueeze(0))
+        return memory, self.audio_keys(memory)
+
+    @torch.no_grad()
+    def generate(self, mel, prefix, max_new=600, temperature=0.9, top_p=0.95, allow=None, cache=True, heard=None):
         """Continue `prefix` (token ids) for one window until EOS.
         `allow(tokens_so_far) -> bool tensor over the vocabulary or None`
         lets the caller forbid tokens (grammar and playability). cache=False
         re-reads the whole sequence for every token (the reference for the
-        cached path; also used past max_len, where positions slide)."""
+        cached path; also used past max_len, where positions slide).
+        `heard`: hear(mel) computed already, so the window is not encoded
+        again; `mel` is then not read and may be None."""
         self.eval()
-        memory = self.encode(mel.unsqueeze(0))
+        memory, audio = heard if heard is not None else (self.encode(mel.unsqueeze(0)), None)
+        dev = memory.device
         toks = list(prefix)
         max_len = self.config["max_len"]
         cached = cache and len(toks) <= max_len
         if cached:
             layers = [None] * len(self.decoder.layers)
-            audio = self.audio_keys(memory)
-            next_logits = self.decode_step(torch.tensor([toks], device=mel.device), 0, layers, audio)[0, -1].float()
+            audio = self.audio_keys(memory) if audio is None else audio
+            next_logits = self.decode_step(torch.tensor([toks], device=dev), 0, layers, audio)[0, -1].float()
         for _ in range(max_new):
             if cached and len(toks) > max_len:
                 cached = False
             if cached:
                 logits = next_logits
             else:
-                inp = torch.tensor([toks[-max_len:]], device=mel.device)
+                inp = torch.tensor([toks[-max_len:]], device=dev)
                 logits = self.decode(memory, inp)[0, -1].float()
             logits = logits.cpu()   # sampling and the caller's rules run on the CPU
             if allow is not None:
@@ -169,7 +182,7 @@ class MapModel(nn.Module):
             if nxt == T.EOS:
                 break
             if cached and len(toks) <= max_len:
-                next_logits = self.decode_step(torch.tensor([[nxt]], device=mel.device), len(toks) - 1, layers, audio)[0, -1].float()
+                next_logits = self.decode_step(torch.tensor([[nxt]], device=dev), len(toks) - 1, layers, audio)[0, -1].float()
         return toks
 
 
