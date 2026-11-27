@@ -81,6 +81,21 @@ AUDIO_TYPES = {".mp3", ".ogg", ".egg", ".wav", ".flac", ".m4a", ".aac", ".opus"}
 IDLE_SECONDS = 15 * 60         # sessions nobody reads for this long are dropped
 
 
+_BLAS = []
+
+
+def one_blas_thread():
+    """A context in which numpy's BLAS uses one thread. Each piece of audio
+    needs one small matrix product (its new frames onto the mel bands); a
+    BLAS that wakes all its threads for it took 130 ms instead of 0.14 ms on
+    a busy machine (load 150 on 10 cores), and that per piece, whatever its
+    size. threadpoolctl comes with librosa (through scikit-learn)."""
+    if not _BLAS:
+        from threadpoolctl import ThreadpoolController
+        _BLAS.append(ThreadpoolController())
+    return _BLAS[0].limit(limits=1, user_api="blas")
+
+
 def grown(buf, used, need):
     """`buf` with room for `need` rows: itself if it has it, else a copy of its
     first `used` rows in a buffer at least twice as long. Doubling keeps the
@@ -154,7 +169,9 @@ class Mel:
         seg[a - s0:b - s0] = self._samples[a:b]
         idx = np.arange(N_FFT)[None, :] + HOP * np.arange(end - k0)[:, None]
         spec = np.abs(np.fft.rfft(seg[idx] * self.win, axis=1)) ** 2
-        logmel = np.log(spec @ self.fb.T + 1e-6).astype(np.float16).astype(np.float32)
+        with one_blas_thread():
+            power = spec @ self.fb.T
+        logmel = np.log(power + 1e-6).astype(np.float16).astype(np.float32)
         self._frames = grown(self._frames, self._nf, end)
         self._frames[k0:end] = logmel
         self._nf = end
