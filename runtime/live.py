@@ -13,11 +13,19 @@ model reads as the song ending, so a longer lookahead writes better maps and
 a shorter one answers sooner. A whole file is the same writer with 6-second
 hops and the full song in hand, which gives generate.py's map exactly.
 
+One session can write several difficulties (ranks) of the same song: the
+audio and spectrogram are kept once, each hop's window is encoded once, and
+every rank's decoder writes from that encoding in turn, each with the random
+stream a session of that rank alone would use, so each rank's map is the one
+it would be alone. Audio a client sends is queued and answered at once; the
+writer takes it into the spectrogram before its next step.
+
 The service (127.0.0.1 only; answers pages served from this computer):
 
-    GET    /health               models, sample rate, defaults
-    POST   /sessions             {model, rank 0-4, char, mode "live"|"file",
-                                  hop, lookahead (seconds), temperature, seed}
+    GET    /health               models, sample rate, defaults, multiRank
+    POST   /sessions             {model, rank 0-4 or ranks [r, ...], char,
+                                  mode "live"|"file", hop, lookahead (seconds),
+                                  temperature, seed}
     POST   /sessions/ID/audio    mono float32 samples at the sample rate
                                   (little-endian); ?final=1 with the last part
     POST   /sessions/ID/file     (file mode) the song file itself, as bytes;
@@ -26,7 +34,10 @@ The service (127.0.0.1 only; answers pages served from this computer):
                                   the map doesn't depend on the client's
                                   decoder; it writes generate.py's map
     GET    /sessions/ID?since=N  heard, written (seconds), note speed, tempo,
-                                  the objects from index N on, done
+                                  the objects from index N on, done (all of
+                                  the first rank); levels: each rank's
+                                  written, objects (from ?since_<rank>=N, or
+                                  since=N1,N2,... one per rank), next, njs
     DELETE /sessions/ID
 
 Models come from one of:
@@ -70,49 +81,89 @@ AUDIO_TYPES = {".mp3", ".ogg", ".egg", ".wav", ".flac", ".m4a", ".aac", ".opus"}
 IDLE_SECONDS = 15 * 60         # sessions nobody reads for this long are dropped
 
 
+def grown(buf, used, need):
+    """`buf` with room for `need` rows: itself if it has it, else a copy of its
+    first `used` rows in a buffer at least twice as long. Doubling keeps the
+    copying to about one pass over everything ever added, however small the
+    pieces."""
+    if need <= len(buf):
+        return buf
+    out = np.empty((max(need, 2 * len(buf)),) + buf.shape[1:], buf.dtype)
+    out[:used] = buf[:used]
+    return out
+
+
 class Mel:
     """Log-mel frames of audio that arrives in pieces, equal to prepare.mel()
     on the whole file: frame k is centred on sample k * HOP (librosa's
     center=True with zero padding), and a frame is computed once the samples
-    its window needs have arrived (or the audio has ended)."""
+    its window needs have arrived (or the audio has ended).
+
+    Samples and frames live in buffers that double when full, so adding a
+    piece costs about its own length, not the length of everything heard
+    before it. `samples` and `frames` are views of what has been filled."""
 
     def __init__(self):
         import librosa
         self.fb = librosa.filters.mel(sr=SR, n_fft=N_FFT, n_mels=P.N_MELS, fmin=P.FMIN, fmax=P.FMAX).astype(np.float32)
         self.win = np.hanning(N_FFT + 1)[:-1].astype(np.float32)   # periodic Hann, as librosa's "hann"
-        self.samples = np.zeros(0, np.float32)
-        self.frames = np.zeros((0, P.N_MELS), np.float32)
+        self._samples, self._ns = np.zeros(SR * 16, np.float32), 0
+        self._frames, self._nf = np.zeros((1600, P.N_MELS), np.float32), 0
         self.final = False
 
     @property
+    def samples(self):
+        return self._samples[:self._ns]
+
+    @samples.setter
+    def samples(self, y):
+        self._samples = np.asarray(y, np.float32)
+        self._ns = len(self._samples)
+
+    @property
+    def frames(self):
+        return self._frames[:self._nf]
+
+    @frames.setter
+    def frames(self, f):
+        self._frames = np.asarray(f, np.float32)
+        self._nf = len(self._frames)
+
+    @property
     def seconds(self):
-        return len(self.samples) / SR
+        return self._ns / SR
 
     def add(self, x, final=False):
+        x = np.asarray(x, np.float32)
         if len(x):
-            self.samples = np.concatenate([self.samples, np.asarray(x, np.float32)])
+            self._samples = grown(self._samples, self._ns, self._ns + len(x))
+            self._samples[self._ns:self._ns + len(x)] = x
+            self._ns += len(x)
         self.final = self.final or final
         self._compute()
 
     def _compute(self):
-        half, n = N_FFT // 2, len(self.samples)
+        half, n = N_FFT // 2, self._ns
         end = 1 + n // HOP if self.final else (max(0, (n - half) // HOP + 1) if n >= half else 0)
-        k0 = len(self.frames)
+        k0 = self._nf
         if end <= k0:
             return
         s0, s1 = k0 * HOP - half, (end - 1) * HOP + half
         seg = np.zeros(s1 - s0, np.float32)
         a, b = max(s0, 0), min(s1, n)
-        seg[a - s0:b - s0] = self.samples[a:b]
+        seg[a - s0:b - s0] = self._samples[a:b]
         idx = np.arange(N_FFT)[None, :] + HOP * np.arange(end - k0)[:, None]
         spec = np.abs(np.fft.rfft(seg[idx] * self.win, axis=1)) ** 2
         logmel = np.log(spec @ self.fb.T + 1e-6).astype(np.float16).astype(np.float32)
-        self.frames = np.concatenate([self.frames, logmel])
+        self._frames = grown(self._frames, self._nf, end)
+        self._frames[k0:end] = logmel
+        self._nf = end
 
-    def set_whole(self, y):
-        """A whole song at once: the training's own analysis (prepare.mel_of)."""
+    def set_whole(self, y, frames=None):
+        """A whole song at once: the training's own analysis (prepare.mel_of),
+        or `frames` already made with it."""
         self.samples = np.asarray(y, np.float32)
-        self.frames = P.mel_of(self.samples)[0].astype(np.float32)
+        self.frames = P.mel_of(self.samples)[0].astype(np.float32) if frames is None else frames
         self.final = True
 
     def window(self, start):
@@ -168,9 +219,11 @@ class Writer:
         self.cells = {}                   # (colour, lane, row) -> last tick, for the repeat filter
         self.seen = set()
 
-    def step(self, mel, keep_end):
+    def step(self, mel, keep_end, heard=None):
         """Write [written, keep_end) from `mel` (frames that exist so far;
-        later ones read as silence). Returns the new objects."""
+        later ones read as silence). Returns the new objects. `heard`: the
+        window's model.hear() made already, when several ranks of one
+        session share it (the window starts CTX before `written`)."""
         import torch
         if self.njs is None:
             self.njs = G.predict_njs(self.model, mel.frames, self.rank, self.char, self.dev, self.C)
@@ -199,8 +252,8 @@ class Writer:
         state = torch.random.get_rng_state()
         torch.random.set_rng_state(self.gen.get_state())
         try:
-            out = self.model.generate(torch.tensor(mel.window(start), device=self.dev), prefix,
-                                      temperature=self.temperature, allow=allow)
+            window = None if heard is not None else torch.tensor(mel.window(start), device=self.dev)
+            out = self.model.generate(window, prefix, temperature=self.temperature, allow=allow, heard=heard)
         finally:
             self.gen.set_state(torch.random.get_rng_state())
             torch.random.set_rng_state(state)
@@ -238,15 +291,71 @@ def public(o):
     return out
 
 
+class Level:
+    """One difficulty of a session: its writer and what has been published of
+    it (the objects, as the page reads them, and how far they reach)."""
+
+    def __init__(self, writer):
+        self.writer, self.rank = writer, writer.rank
+        self.objects, self.written, self.njs, self.step_seconds = [], 0, None, 0.0
+
+
+def sync(dev):
+    """Wait for the device's queued work, so a step's parts are timed apart."""
+    import torch
+    if dev.type == "mps":
+        torch.mps.synchronize()
+    elif dev.type == "cuda":
+        torch.cuda.synchronize()
+
+
 class Session:
-    def __init__(self, sid, model_id, writer, mode, hop, lookahead):
-        self.id, self.model_id, self.writer, self.mode = sid, model_id, writer, mode
+    """One song, written at one or more difficulties (ranks) that share its
+    audio, its spectrogram and each window's encoding; each rank's decoder
+    writes from that encoding in turn.
+
+    Two locks: `lock` is the writer's, held while the spectrogram grows and a
+    step writes; `state` is small and never held while writing. Audio from a
+    client goes on a queue under `state` and the client is answered at once;
+    the writer takes the queue into the spectrogram before each step. Reads
+    see the published levels under `state`."""
+
+    def __init__(self, sid, model_id, writers, mode, hop, lookahead):
+        self.id, self.model_id, self.mode = sid, model_id, mode
+        self.levels = [Level(w) for w in writers]
+        self.writer = writers[0]          # the first rank: the session's own fields describe it
         self.hop = int(round(hop * T.TICKS))
         self.lookahead = int(round(lookahead * T.TICKS))
-        self.mel, self.lock = Mel(), threading.Lock()
-        self.objects, self.error, self.bpm, self.touched = [], None, None, time.time()
-        self.step_seconds = 0.0
+        self.mel, self.lock, self.state = Mel(), threading.Lock(), threading.Lock()
+        self.pending, self.pending_final, self.received = [], False, 0
+        self.error, self.bpm, self.touched = None, None, time.time()
+        self.step_seconds, self.finished = 0.0, False
         self.tempo_asked = False
+
+    @property
+    def objects(self):
+        return self.levels[0].objects
+
+    def receive(self, x, final=False):
+        """(any thread) Queue samples for the writer; returns the seconds
+        received in all, or None if they would pass MAX_SECONDS."""
+        with self.state:
+            if (self.received + len(x)) / SR > MAX_SECONDS:
+                return None
+            if len(x):
+                self.pending.append(x)
+            self.received += len(x)
+            self.pending_final = self.pending_final or final
+            return self.received / SR
+
+    def take_audio(self):
+        """(the writer, under `lock`) The queued samples into the spectrogram."""
+        with self.state:
+            pieces, final = self.pending, self.pending_final
+            self.pending = []
+        if pieces or (final and not self.mel.final):
+            x = pieces[0] if len(pieces) == 1 else np.concatenate(pieces) if pieces else np.zeros(0, np.float32)
+            self.mel.add(x, final)
 
     def ready(self):
         """The next stretch to write, or None while the audio hasn't reached it."""
@@ -262,6 +371,39 @@ class Session:
     @property
     def done(self):
         return self.mel.final and self.writer.written >= len(self.mel.frames)
+
+    def settle(self):
+        """(the writer) Publish whether the song is written to its end."""
+        with self.state:
+            self.finished = self.done
+
+    def step(self, keep_end):
+        """(the writer, under `lock`) Write [written, keep_end) at every rank:
+        the window is encoded once and each rank's decoder writes from it, in
+        turn, each with its own random stream (as a session of that rank
+        alone would), so every rank's map is the one it would be alone."""
+        import torch
+        t0 = time.time()
+        w, mel = self.writer, self.mel
+        if w.njs is None:
+            # Every rank's note speed from one encoding of the first window.
+            with torch.no_grad():
+                first = w.model.encode(torch.tensor(G.window_mel(mel.frames, 0), device=w.dev).unsqueeze(0))
+            for lv in self.levels:
+                lv.writer.njs = G.predict_njs(w.model, mel.frames, lv.rank, lv.writer.char, w.dev, lv.writer.C, memory=first)
+        heard = w.model.hear(torch.tensor(mel.window(w.written - CTX), device=w.dev))
+        sync(w.dev)
+        written = []
+        for lv in self.levels:
+            t = time.time()
+            new = lv.writer.step(mel, keep_end, heard=heard)
+            written.append((lv, [public(o) for o in new], time.time() - t))
+        with self.state:
+            for lv, new, seconds in written:
+                lv.objects.extend(new)
+                lv.written, lv.njs, lv.step_seconds = lv.writer.written, lv.writer.njs, seconds
+            self.step_seconds = time.time() - t0
+            self.finished = self.done
 
 
 def tempo(samples):
@@ -306,13 +448,24 @@ class Service:
             hop, lookahead = float(req.get("hop", 1.0)), float(req.get("lookahead", 2.0))
             if not (0.25 <= hop <= 6.0 and 0.0 <= lookahead <= 6.0 - hop + 1e-9):
                 raise ValueError("hop must be 0.25-6 s and hop + lookahead at most 6 s")
-        rank = int(req.get("rank", 4))
-        if not 0 <= rank <= 4:
+        if "ranks" in req:
+            ranks = req["ranks"]
+            if not isinstance(ranks, list) or not ranks:
+                raise ValueError("ranks is a list of difficulties, each 0 (Easy) to 4 (Expert+)")
+            ranks = [int(r) for r in ranks]
+            if "rank" in req and int(req["rank"]) != ranks[0]:
+                raise ValueError("rank, given with ranks, has to be the first of them (the one the session's own fields describe)")
+        else:
+            ranks = [int(req.get("rank", 4))]
+        if not all(0 <= r <= 4 for r in ranks):
             raise ValueError("rank is 0 (Easy) to 4 (Expert+)")
+        if len(set(ranks)) != len(ranks):
+            raise ValueError("each rank at most once in ranks")
         with self.lock:
-            writer = Writer(self.model(mid), self.dev, rank, req.get("char", "Standard"),
-                            float(req.get("temperature", 0.9)), int(req.get("seed", 1)))
-            s = Session(uuid.uuid4().hex[:12], mid, writer, mode, hop, lookahead)
+            model = self.model(mid)
+            writers = [Writer(model, self.dev, r, req.get("char", "Standard"),
+                              float(req.get("temperature", 0.9)), int(req.get("seed", 1))) for r in ranks]
+            s = Session(uuid.uuid4().hex[:12], mid, writers, mode, hop, lookahead)
             self.sessions[s.id] = s
         return s
 
@@ -327,14 +480,13 @@ class Service:
                 with s.lock:
                     if s.error:
                         continue
-                    keep_end = s.ready()
-                    if keep_end is None:
-                        continue
                     try:
-                        t0 = time.time()
-                        new = s.writer.step(s.mel, keep_end)
-                        s.step_seconds = time.time() - t0
-                        s.objects.extend(public(o) for o in new)
+                        s.take_audio()
+                        keep_end = s.ready()
+                        if keep_end is None:
+                            s.settle()
+                            continue
+                        s.step(keep_end)
                         if not s.tempo_asked and (s.mel.final or s.mel.seconds >= 20):
                             # The tempo only drives the stage's pulse; it is worked out
                             # beside the writing, never in its way.
@@ -348,11 +500,30 @@ class Service:
                 self.wake.wait(0.05)
                 self.wake.clear()
 
-    def status(self, s, since):
-        return {"id": s.id, "model": s.model_id, "mode": s.mode, "heard": round(s.mel.seconds, 3),
-                "written": round(s.writer.written / T.TICKS, 3), "njs": s.writer.njs, "bpm": s.bpm,
-                "stepSeconds": round(s.step_seconds, 3), "objects": s.objects[since:], "next": len(s.objects),
-                "done": s.done, "error": s.error}
+    @staticmethod
+    def sinces(s, query):
+        """Where each rank's objects are read from: `since` (one number, or one
+        per rank in the session's order) and `since_<rank>`, which wins."""
+        listed = [max(0, int(v or 0)) for v in query.get("since", ["0"])[0].split(",")]
+        out = {}
+        for i, lv in enumerate(s.levels):
+            own = query.get(f"since_{lv.rank}")
+            out[lv.rank] = max(0, int(own[0] or 0)) if own else listed[i] if i < len(listed) else 0
+        return listed[0], out
+
+    def status(self, s, since=0, sinces=None):
+        """A session as the page reads it; the caller holds s.state. The
+        session's own fields are its first rank's; `levels` has every rank."""
+        sinces = sinces or {}
+        first = s.levels[0]
+        return {"id": s.id, "model": s.model_id, "mode": s.mode, "ranks": [lv.rank for lv in s.levels],
+                "heard": round(s.received / SR, 3), "written": round(first.written / T.TICKS, 3), "njs": first.njs,
+                "bpm": s.bpm, "stepSeconds": round(s.step_seconds, 3),
+                "stepSecondsPerRank": {str(lv.rank): round(lv.step_seconds, 3) for lv in s.levels},
+                "objects": first.objects[since:], "next": len(first.objects),
+                "levels": {str(lv.rank): {"written": round(lv.written / T.TICKS, 3), "objects": lv.objects[sinces.get(lv.rank, 0):],
+                                          "next": len(lv.objects), "njs": lv.njs} for lv in s.levels},
+                "done": s.finished, "error": s.error}
 
 
 def loopback_origin(origin):
@@ -412,14 +583,18 @@ def handler(service):
                 return self.reply(200, {"ok": True, "sampleRate": SR, "models": [
                     {"id": m["id"], "label": m["label"], "private": bool(m.get("private")), "sha256": m.get("sha256"),
                      "release": m.get("release"), "licence": m.get("licence"), "trained_on": m.get("trained_on")}
-                    for m in service.models], "default": service.models[0]["id"], "ranks": G.NAMES})
+                    for m in service.models], "default": service.models[0]["id"], "ranks": G.NAMES, "multiRank": True})
             if parts[:1] == ["sessions"]:
                 s = self.session(parts)
                 if not s:
                     return self.reply(404, {"error": "no such session"})
-                since = int(parse_qs(u.query).get("since", ["0"])[0] or 0)
-                with s.lock:
-                    return self.reply(200, service.status(s, max(0, since)))
+                try:
+                    since, sinces = service.sinces(s, parse_qs(u.query))
+                except ValueError:
+                    return self.reply(400, {"error": "since is a number (or one per rank, comma-separated); since_<rank> a number"})
+                with s.state:
+                    body = service.status(s, since, sinces)
+                return self.reply(200, body)
             self.reply(404, {"error": "not found"})
 
         def do_POST(self):
@@ -428,7 +603,9 @@ def handler(service):
             try:
                 if parts == ["sessions"]:
                     s = service.create(json.loads(self.body() or b"{}"))
-                    return self.reply(200, service.status(s, 0))
+                    with s.state:
+                        body = service.status(s)
+                    return self.reply(200, body)
                 if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "file":
                     s = self.session(parts)
                     if not s:
@@ -438,14 +615,21 @@ def handler(service):
                     n = int(self.headers.get("Content-Length", "0") or 0)
                     if n <= 0 or n > MAX_FILE_BYTES:
                         return self.reply(413, {"error": f"song files can be up to {MAX_FILE_BYTES // 1048576} MiB"})
-                    if s.mel.seconds > 0:
+                    if s.received > 0:
                         return self.reply(409, {"error": "this session has its audio already"})
                     import librosa
                     y = decode_file(self.rfile.read(n), parse_qs(u.query).get("name", [""])[0])
                     if len(y) / SR > MAX_SECONDS:
                         return self.reply(413, {"error": f"a session holds at most {MAX_SECONDS // 60} minutes"})
+                    # The analysis runs before the writer's lock is taken, so
+                    # other sessions keep writing meanwhile.
+                    frames = P.mel_of(np.asarray(y, np.float32))[0].astype(np.float32)
                     with s.lock:
-                        s.mel.set_whole(y)
+                        with s.state:
+                            if s.received > 0:
+                                return self.reply(409, {"error": "this session has its audio already"})
+                            s.received = len(y)
+                        s.mel.set_whole(y, frames)
                     service.wake.set()
                     return self.reply(200, {"heard": round(s.mel.seconds, 3), "sampleRate": SR,
                                             "decoder": f"librosa {librosa.__version__}"})
@@ -456,12 +640,13 @@ def handler(service):
                     raw = self.body()
                     x = np.frombuffer(raw[: len(raw) // 4 * 4], dtype="<f4")
                     final = parse_qs(u.query).get("final", ["0"])[0] == "1"
-                    with s.lock:
-                        if s.mel.seconds + len(x) / SR > MAX_SECONDS:
-                            return self.reply(413, {"error": f"a session holds at most {MAX_SECONDS // 60} minutes"})
-                        s.mel.add(np.nan_to_num(x).clip(-1, 1), final)
+                    # Queued for the writer, which takes it before its next
+                    # step: the answer never waits for a step to finish.
+                    heard = s.receive(np.nan_to_num(x).clip(-1, 1).astype(np.float32, copy=False), final)
+                    if heard is None:
+                        return self.reply(413, {"error": f"a session holds at most {MAX_SECONDS // 60} minutes"})
                     service.wake.set()
-                    return self.reply(200, {"heard": round(s.mel.seconds, 3)})
+                    return self.reply(200, {"heard": round(heard, 3)})
             except (ValueError, KeyError) as e:
                 return self.reply(400, {"error": str(e)})
             self.reply(404, {"error": "not found"})

@@ -130,6 +130,8 @@ folder.
         --title "Title" --artist "Artist" --diff ExpertPlus
     # the local service for apps and web pages on the same computer:
     python3 -I runtime/live.py serve
+    # check the live writer against generate.py with one song (a few minutes):
+    python3 -I -B tests/test_live.py models/bluered-base-v1.safetensors song.mp3
 
 The service offers the files in `models/` (or `--model-dir FOLDER`) that the release's
 `models.json` lists. It checks each file against the manifest's sha256 before offering
@@ -142,11 +144,11 @@ the same computer.
 
 | Request | Answer |
 |---|---|
-| `GET /health` | `{sampleRate, models: [{id, label, private, sha256, release, licence, trained_on}], default}` |
-| `POST /sessions` `{model, rank (0 Easy to 4 Expert+), mode: "file" or "live", hop, lookahead}` | a session `{id, ...}` |
+| `GET /health` | `{sampleRate, models: [{id, label, private, sha256, release, licence, trained_on}], default, multiRank: true}` |
+| `POST /sessions` `{model, rank (0 Easy to 4 Expert+) or ranks: [r, ...], mode: "file" or "live", hop, lookahead}` | a session `{id, ...}` |
 | `POST /sessions/ID/file[?name=song.mp3]`, the song file's bytes (file mode) | `{heard, sampleRate, decoder}`: decoded and analysed as in training, so the map is the same whichever app sends it |
-| `POST /sessions/ID/audio[?final=1]`, mono float32 samples at `sampleRate` (live, or file mode without a file) | `{heard}` |
-| `GET /sessions/ID?since=N` | `{heard, written (seconds), njs, bpm, stepSeconds, objects from N on, next, done, error}` |
+| `POST /sessions/ID/audio[?final=1]`, mono float32 samples at `sampleRate` (live, or file mode without a file) | `{heard}`, at once: the samples are queued for the writer |
+| `GET /sessions/ID?since=N[&since_<rank>=N]` | `{heard, written (seconds), njs, bpm, stepSeconds, objects from N on, next, done, error, ranks, stepSecondsPerRank, levels}` |
 | `DELETE /sessions/ID` | the session ends |
 
 - **Objects:** each is `{t (seconds), kind: note, bomb or wall, x, y}`, plus `c, d` for
@@ -154,6 +156,29 @@ the same computer.
 - **File mode:** writes 6-second windows, the same map as `generate.py`.
 - **Live mode:** writes `hop` seconds (0.25-6) once it has heard `lookahead` seconds past
   them, with hop + lookahead at most 6.
+- **Several difficulties in one session:** `ranks: [1, 3, 4]` (each 0-4, once) writes all
+  of them from the same audio. The song's spectrogram is made once and each hop's window
+  is encoded once; every rank's decoder writes from that, in turn, with the seed a
+  session of that rank alone would use, so each rank's map is exactly the one a
+  one-rank session writes from the same audio. With `rank` as well, it has to be the
+  first of `ranks`.
+- **Reading several ranks:** the session's own fields (`written`, `njs`, `objects`, `next`)
+  are its first rank's, as for a one-rank session, so a client that knows only `rank`
+  reads it as before. `levels` has every rank:
+
+  ```
+  "levels": {"1": {"written": 12.0, "objects": [...], "next": 40, "njs": 12},
+             "3": {"written": 12.0, "objects": [...], "next": 61, "njs": 14}, ...}
+  ```
+
+  A rank's `objects` start at `since_<rank>=N` (`?since_1=40&since_3=61`), or at its entry
+  in `since=40,61,...` (one per rank, in the order of `ranks`); from 0 otherwise. `since=N`
+  alone reads the first rank from N, as before.
+- **Timing:** `stepSeconds` is the last step for all ranks together, the shared encoding
+  included; `stepSecondsPerRank` (`{"1": 0.12, ...}`) is each rank's own writing in it.
+- **Audio in:** an audio request is answered as soon as its samples are queued, never
+  waiting for a step; the writer adds them to the spectrogram before its next step.
+  `heard` counts every sample received.
 - **Speed:** on an Apple M1 Max, bluered base takes 0.1 to 0.6 s per 1-second hop.
 - **What a live app needs to allow:** a target must exist before an app shows it, so the
   delay between music in and music out has to cover the hop, the lookahead, the step's
