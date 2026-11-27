@@ -184,7 +184,9 @@ the same computer.
   audio sent before the read and written as far as that audio allows (or the song is
   done), so a client can send a second of audio, read with `wait=1` and get that second's
   hop the moment it exists.
-- **Speed:** on an Apple M1 Max, bluered base takes 0.1 to 0.6 s per 1-second hop.
+- **Speed:** on an Apple M1 Max, bluered base takes 0.1 to 0.6 s per 1-second hop. Three
+  ranks (1, 3 and 4) in one session took 0.24 to 0.33 s per hop at the median and at most
+  0.94 s, on a busy machine (load 60 to 130 on 10 cores).
 - **What a live app needs to allow:** a target must exist before an app shows it, so the
   delay between music in and music out has to cover the hop, the lookahead, the step's
   work and the app's own view ahead.
