@@ -1,7 +1,8 @@
 """Make a map from a song with a bluered map maker.
 
     python3 -I runtime/generate.py --ckpt bluered-base-v1.safetensors --audio song.mp3 --title "Name" --artist "Who" \
-        [--diff Expert --diff ExpertPlus] [--char Standard] [--out maps] [--temperature 0.9] [--seed 1] [--no-rules]
+        [--diff Expert --diff ExpertPlus] [--char Standard] [--out maps] [--temperature 0.9] [--seed 1] [--no-rules] \
+        [--level raise|all|none] [--no-rest-guard]
 
 Writes a map folder: Info.dat (v2.1), one v3.3 file per difficulty, and the
 song as Ogg Vorbis (ffmpeg converts other formats; without it the song is
@@ -11,6 +12,11 @@ Generation runs window by window (8 s, overlapping by the 2 s of context),
 feeding each window the notes already placed so the flow continues. Token
 grammar is always enforced; with rules on (default) a hand also may not swing
 the same way twice in under 0.5 s.
+
+Two settings keep a model from going silent while the music plays: a song much
+quieter than the songs the models learned from is first brought to their level
+(--level raise, the default), and after 10 s with no note over audible music
+the next window has to write one (the rest guard; --no-rest-guard turns it off).
 """
 import argparse
 import gzip
@@ -40,6 +46,15 @@ WALL_GAP = 100
 # Bombs only when both hands are free and at most one every half second, so
 # they are not used as filler while a hand waits.
 BOMB_GAP = 50
+# A window starts from the notes of its first CONTEXT seconds only. After a
+# rest those are empty, and over quiet music the model can stay silent window
+# after window, long after the music is back. With rules on, once no note has
+# come for REST_GUARD ticks and the new part of the window is audible (its
+# median frame power within AUDIBLE of the song's loud level, about 17 dB),
+# the window has to write at least one note. Real charts leave at most about
+# 15-20 s without a note over audible music; most leave none.
+REST_GUARD = 1000
+AUDIBLE = 4.0
 
 
 def classes(dev):
@@ -55,16 +70,17 @@ def classes(dev):
     }
 
 
-def make_allow(C, sep_len, start_tick, hands, rules, rank=4, lasts=None):
+def make_allow(C, sep_len, start_tick, hands, rules, rank=4, lasts=None, must_note=False):
     """Grammar (and optionally playability) for the tokens after SEP.
     `hands` = {colour: (song tick, "up"|"down")} and `lasts` = {colour or
     "wall": song tick} from earlier windows; what this window wrote so far is
-    read from the tokens themselves."""
+    read from the tokens themselves. `must_note`: the window may not end
+    before it has written a note (see REST_GUARD)."""
     ctx = int(T.CONTEXT * T.TICKS)
     none = torch.zeros_like(C["eos"])
     gap = HAND_GAP.get(rank, 20)
 
-    def allow(toks):
+    def grammar(toks):
         body = toks[sep_len:]
         last = T.NAMES[body[-1]] if body else "SEP"
         tick, state, seen = None, dict(hands), dict(lasts or {})
@@ -120,6 +136,14 @@ def make_allow(C, sep_len, start_tick, hands, rules, rank=4, lasts=None):
         if last.startswith("WALLY_"):
             return C["wdur"]
         return objects | later_time | C["eos"] | C["rot"]
+
+    def allow(toks):
+        ok = grammar(toks)
+        if must_note and bool(ok[T.ID["EOS"]]) and not any(T.NAMES[t].startswith("NOTE_") for t in toks[sep_len:]):
+            held = ok & ~C["eos"]
+            if bool(held.any()):
+                return held
+        return ok
     return allow
 
 
@@ -184,8 +208,18 @@ def remember(o, hands, lasts):
         lasts[o["kind"]] = o["tick"]
 
 
-def generate_difficulty(model, mel, rank, char, dev, temperature, rules, seed):
+def generate_difficulty(model, mel, rank, char, dev, temperature, rules, seed, level="raise", rest_guard=True):
+    """`level`: "raise" brings a song quieter than anything the models trained
+    on to the training's usual level first (prepare.match_level; songs already
+    in the range, every test song among them, are unchanged); "all" brings
+    every song to that level; None leaves the song as it is. `rest_guard`
+    (with rules on): see REST_GUARD."""
     torch.manual_seed(seed)
+    import prepare as P
+    if level:
+        mel, _ = P.match_level(mel, below=float("inf") if level == "all" else P.LEVEL_FLOOR)
+    power = P.frame_power(mel) if rules and rest_guard else None
+    loud = float(np.percentile(power, 90)) if power is not None and len(power) else 0.0
     # The rule masks and the sampling run on the CPU: per token they are a few
     # dozen tiny operations, slower on a GPU than the one copy of the logits.
     C = classes(torch.device("cpu"))
@@ -204,8 +238,13 @@ def generate_difficulty(model, mel, rank, char, dev, temperature, rules, seed):
             prefix = prefix[:-1]   # drop EOS; it ends with SEP
         else:
             prefix, sep = T.header(rank, char, njs, rot) + [T.SEP], 5
+        must = False
+        if power is not None:
+            a, b = max(start + ctx, 0), min(start + T.N_TIME, frames)
+            last_note = max((lasts[c] for c in (0, 1) if c in lasts), default=0)
+            must = b > a and start + ctx - last_note >= REST_GUARD and float(np.median(power[a:b])) >= loud - AUDIBLE
         out = model.generate(torch.tensor(x, device=dev), prefix, temperature=temperature,
-                             allow=make_allow(C, len(prefix), start, hands, rules, rank, lasts))
+                             allow=make_allow(C, len(prefix), start, hands, rules, rank, lasts, must))
         written, rot = read_body(out[len(prefix):], start, rot)
         for o in written:
             remember(o, hands, lasts)
@@ -293,6 +332,9 @@ def main():
     ap.add_argument("--temperature", type=float, default=0.9)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--no-rules", action="store_true")
+    ap.add_argument("--level", choices=["raise", "all", "none"], default="raise",
+                    help="raise: a song quieter than the training songs is brought to their level; all: every song; none: as it is")
+    ap.add_argument("--no-rest-guard", action="store_true", help="let the model rest over audible music as long as it likes")
     a = ap.parse_args()
     dev = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
     import release
@@ -310,7 +352,8 @@ def main():
     sets = {a.char: []}
     for name in diffs:
         rank = NAMES.index(name)
-        njs, objs = generate_difficulty(model, mel, rank, a.char, dev, a.temperature, not a.no_rules, a.seed + rank)
+        njs, objs = generate_difficulty(model, mel, rank, a.char, dev, a.temperature, not a.no_rules, a.seed + rank,
+                                          level=None if a.level == "none" else a.level, rest_guard=not a.no_rest_guard)
         notes = sum(1 for o in objs if o["kind"] == "note")
         print(f"{name}: {notes} notes ({notes / max(mel.shape[0] / T.TICKS, 1):.2f}/s), "
               f"{sum(1 for o in objs if o['kind'] == 'bomb')} bombs, {sum(1 for o in objs if o['kind'] == 'wall')} walls, note speed {njs}", flush=True)

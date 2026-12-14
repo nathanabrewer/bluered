@@ -126,7 +126,7 @@ generated map is scored against the community mapper's map of the same song.
   targets was drawn again.
 - **Why:** bluered base, and an earlier tuning without the loudness step, sometimes went
   quiet for long stretches when the music was quiet. Measured on 55 songs outside the
-  training data, at all 5 levels (275 maps), as this runtime reads them: a map counts as
+  training data, at all 5 levels (275 maps), with the two settings below off: a map counts as
   leaving the music bare when under 80 % of the audible music has a target within a
   second, or when it goes silent for more than 20 s.
   - Tidemark 2 left the music bare in 5 of the 275 maps; the earlier tuning in 23.
@@ -138,10 +138,11 @@ generated map is scored against the community mapper's map of the same song.
     Easy, 0.06 at Normal, 0.02 at Hard and 0.05 at Expert+. The Normal and Expert+
     gains hold across the songs (their 95 % intervals stay above zero); the Easy and Hard
     gains are within the spread between songs.
-  - These scores were taken with two settings this runtime does not have yet: a quiet
-    song is first brought to the loudness of the training songs, and a guard breaks any
-    silence over 10 s while the music plays.
-- **Still weak:** some quiet passages still get rests of 12 to 17 seconds.
+  - These scores were taken with the runtime's two settings against long silences on
+    (see [Quiet songs and long rests](#quiet-songs-and-long-rests)); the bare-music counts
+    above were taken with both off.
+- **Still weak:** passages of sustained sound with few beats (some intros, breakdowns and
+  outros) can still get rests of 12 to 17 seconds, even with the rest guard.
 
 ## Limitations
 
@@ -154,6 +155,28 @@ generated map is scored against the community mapper's map of the same song.
   difficulty token gives.
 - **Feel:** the scores are against held-out maps, but players have not yet tested the
   maps at any scale.
+
+## Quiet songs and long rests
+
+Two settings, both on by default, keep a model from going silent while the music plays.
+
+- **Level:** the songs the models learned from are mastered loud. A much quieter
+  recording (a quiet master, a live or DJ recording with headroom) looks like
+  near-silence to them, and they can write next to nothing for it. With `raise`, a
+  song whose loud passages are quieter than any training song's is first brought to
+  the usual training level, as a gain on its audio would; louder songs are left as they
+  are. `all` brings every song to that level; `none` leaves every song as it is.
+- **Rest guard:** each window starts from the targets of its first 2 seconds only, so
+  after a rest the next window starts cold, and over quiet music a model can stay silent
+  window after window. With the guard, once no target has come for 10 s and the music
+  is audible (within about 17 dB of the song's loud passages), the next window has to
+  write at least one. Mappers' own maps leave at most about 15-20 s without a target
+  over audible music, and most leave none.
+- **Where:** `generate.py --level raise|all|none` and `--no-rest-guard`; the service's
+  `level` and `restGuard` in `POST /sessions`. While a song streams in, the service
+  measures its level from the audio received so far, after the first 10 seconds.
+- **On the held-out songs** the scores change by less than 0.01 either way: they are
+  mastered loud already, and their maps rarely rest.
 
 ## Run it
 
@@ -186,7 +209,7 @@ the same computer.
 | Request | Answer |
 |---|---|
 | `GET /health` | `{sampleRate, models: [{id, label, private, sha256, release, licence, trained_on}], default, multiRank: true}` |
-| `POST /sessions` `{model, rank (0 Easy to 4 Expert+) or ranks: [r, ...], mode: "file" or "live", hop, lookahead}` | a session `{id, ...}` |
+| `POST /sessions` `{model, rank (0 Easy to 4 Expert+) or ranks: [r, ...], mode: "file" or "live", hop, lookahead, level, restGuard}` | a session `{id, ...}` |
 | `POST /sessions/ID/file[?name=song.mp3]`, the song file's bytes (file mode) | `{heard, sampleRate, decoder}`: decoded and analysed as in training, so the map is the same whichever app sends it |
 | `POST /sessions/ID/audio[?final=1]`, mono float32 samples at `sampleRate` (live, or file mode without a file) | `{heard}`, at once: the samples are queued for the writer |
 | `GET /sessions/ID?since=N[&since_<rank>=N][&wait=S]` | `{heard, written (seconds), njs, bpm, stepSeconds, objects from N on, next, done, error, ranks, stepSecondsPerRank, levels}` |

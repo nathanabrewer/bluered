@@ -25,7 +25,10 @@ The service (127.0.0.1 only; answers pages served from this computer):
     GET    /health               models, sample rate, defaults, multiRank
     POST   /sessions             {model, rank 0-4 or ranks [r, ...], char,
                                   mode "live"|"file", hop, lookahead (seconds),
-                                  temperature, seed}
+                                  temperature, seed, level "raise"|"all"|"none",
+                                  restGuard true|false} (level and the rest
+                                  guard as generate.py; while a song streams,
+                                  its level is measured from what has arrived)
     POST   /sessions/ID/audio    mono float32 samples at the sample rate
                                   (little-endian); ?final=1 with the last part
     POST   /sessions/ID/file     (file mode) the song file itself, as bytes;
@@ -78,6 +81,9 @@ SR, HOP, N_FFT = P.SAMPLE_RATE, P.HOP, P.N_FFT
 SILENCE = float(np.log(1e-6))
 CTX = int(T.CONTEXT * T.TICKS)
 WINDOW = T.N_TIME
+# While a song streams, its level is measured from what has arrived; before
+# this many seconds the estimate is too unsteady to act on.
+LIVE_LEVEL_AFTER = 10
 MAX_SECONDS = 20 * 60          # a session holds at most this much audio
 MAX_WAIT = 10.0                # the longest a read may wait for the writer (?wait=)
 MAX_FILE_BYTES = 128 * 1024 * 1024   # the headsets' song size limit
@@ -129,6 +135,11 @@ class Mel:
         self._samples, self._ns = np.zeros(SR * 16, np.float32), 0
         self._frames, self._nf = np.zeros((1600, P.N_MELS), np.float32), 0
         self.final = False
+        # The song's level (prepare.match_level): "raise" (songs quieter than
+        # the training's range brought to its usual level), "all", or None.
+        self.level, self.gain = "raise", 0.0
+        self._power, self._np = np.zeros(1600), 0      # each raw frame's power, as frames arrive
+        self._level_at, self._exact = None, None      # (frames, final) last measured; the whole song's (gained, power, loud)
 
     @property
     def samples(self):
@@ -147,6 +158,7 @@ class Mel:
     def frames(self, f):
         self._frames = np.asarray(f, np.float32)
         self._nf = len(self._frames)
+        self._np, self._level_at, self._exact = 0, None, None
 
     @property
     def seconds(self):
@@ -187,8 +199,68 @@ class Mel:
         self.frames = P.mel_of(self.samples)[0].astype(np.float32) if frames is None else frames
         self.final = True
 
+    def update_level(self):
+        """The gain for the frames so far. With the whole song in hand (final),
+        exactly generate.py's (prepare.match_level on all of it). While it
+        streams, from the loud level heard so far, once LIVE_LEVEL_AFTER
+        seconds have arrived: the first step of match_level, without its
+        settling near the floor."""
+        at = (self._nf, self.final)
+        if at == self._level_at:
+            return
+        self._level_at, self._exact = at, None
+        if not self.level or not self._nf:
+            self.gain = 0.0
+            return
+        below = float("inf") if self.level == "all" else P.LEVEL_FLOOR
+        if self.final:
+            gained, self.gain = P.match_level(self.frames, below=below)
+            power = P.frame_power(gained)
+            self._exact = (gained, power, float(np.percentile(power, 90)))
+            return
+        if self._nf < LIVE_LEVEL_AFTER * T.TICKS:
+            self.gain = 0.0
+            return
+        level = float(np.percentile(self._heard_power(), 90))
+        self.gain = P.LEVEL_TARGET - level if level < below and abs(level - P.LEVEL_TARGET) >= 0.01 else 0.0
+
+    def gained(self, a, b):
+        """Frames [a, b) at the song's level."""
+        self.update_level()
+        if self._exact is not None:
+            return self._exact[0][a:b]
+        f = self._frames[a:b]
+        return P.apply_gain(f, self.gain) if self.gain else f
+
     def window(self, start):
-        return G.window_mel(self.frames, start)
+        """The model's window at `start`, at the song's level; frames not heard
+        yet (or outside the song) read as silence."""
+        a, b = max(start, 0), min(start + T.N_TIME, self._nf)
+        x = np.full((T.N_TIME, P.N_MELS), float(np.log(1e-6)), dtype=np.float32)
+        if b > a:
+            x[a - start:b - start] = self.gained(a, b)
+        return x
+
+    def power(self, a, b):
+        """Each frame's power in [a, b), at the song's level (for the rest guard)."""
+        self.update_level()
+        return self._exact[1][a:b] if self._exact is not None else P.frame_power(self.gained(a, b))
+
+    def loud(self):
+        """The song's loud level at its level (the rest guard's reference)."""
+        self.update_level()
+        if self._exact is not None:
+            return self._exact[2]
+        heard = self._heard_power()
+        return float(np.percentile(heard, 90)) + self.gain if len(heard) else 0.0
+
+    def _heard_power(self):
+        """Each raw frame's power so far, computed once per frame as frames arrive."""
+        if self._np < self._nf:
+            self._power = grown(self._power, self._np, self._nf)
+            self._power[self._np:self._nf] = P.frame_power(self._frames[self._np:self._nf])
+            self._np = self._nf
+        return self._power[:self._np]
 
 
 def sniff(data):
@@ -229,10 +301,10 @@ def decode_file(data, name=""):
 class Writer:
     """One difficulty, written window by window as the audio allows."""
 
-    def __init__(self, model, dev, rank=4, char="Standard", temperature=0.9, seed=1, rules=True):
+    def __init__(self, model, dev, rank=4, char="Standard", temperature=0.9, seed=1, rules=True, rest_guard=True):
         import torch
         self.model, self.dev, self.rank, self.char = model, dev, rank, char
-        self.temperature, self.rules = temperature, rules
+        self.temperature, self.rules, self.rest_guard = temperature, rules, rest_guard
         self.C = G.classes(torch.device("cpu"))
         self.gen = torch.Generator().manual_seed(seed + rank)
         self.njs, self.objects, self.hands, self.lasts, self.rot = None, [], {}, {}, 0.0
@@ -247,7 +319,7 @@ class Writer:
         session share it (the window starts CTX before `written`)."""
         import torch
         if self.njs is None:
-            self.njs = G.predict_njs(self.model, mel.frames, self.rank, self.char, self.dev, self.C)
+            self.njs = G.predict_njs(self.model, mel.window(0), self.rank, self.char, self.dev, self.C)
         start = self.written - CTX
         keep_end = min(keep_end, start + WINDOW)
         context = [o for o in self.objects if start <= o["tick"] < start + CTX]
@@ -256,7 +328,14 @@ class Writer:
             prefix = prefix[:-1]
         else:
             prefix = T.header(self.rank, self.char, self.njs, self.rot) + [T.SEP]
-        rules = G.make_allow(self.C, len(prefix), start, self.hands, self.rules, self.rank, self.lasts)
+        # The rest guard, as generate.py: after REST_GUARD ticks with no note,
+        # over audible music, the window has to write a note.
+        must = False
+        if self.rules and self.rest_guard:
+            a, b = max(start + CTX, 0), min(start + WINDOW, len(mel.frames))
+            last_note = max((self.lasts[c] for c in (0, 1) if c in self.lasts), default=0)
+            must = b > a and start + CTX - last_note >= G.REST_GUARD and float(np.median(mel.power(a, b))) >= mel.loud() - G.AUDIBLE
+        rules = G.make_allow(self.C, len(prefix), start, self.hands, self.rules, self.rank, self.lasts, must)
         stop_at = keep_end - start
 
         def allow(toks):
@@ -435,9 +514,9 @@ class Session:
         if w.njs is None:
             # Every rank's note speed from one encoding of the first window.
             with torch.no_grad():
-                first = w.model.encode(torch.tensor(G.window_mel(mel.frames, 0), device=w.dev).unsqueeze(0))
+                first = w.model.encode(torch.tensor(mel.window(0), device=w.dev).unsqueeze(0))
             for lv in self.levels:
-                lv.writer.njs = G.predict_njs(w.model, mel.frames, lv.rank, lv.writer.char, w.dev, lv.writer.C, memory=first)
+                lv.writer.njs = G.predict_njs(w.model, None, lv.rank, lv.writer.char, w.dev, lv.writer.C, memory=first)
         heard = w.model.hear(torch.tensor(mel.window(w.written - CTX), device=w.dev))
         sync(w.dev)
         written = []
@@ -507,13 +586,18 @@ class Service:
             ranks = [int(req.get("rank", 4))]
         if not all(0 <= r <= 4 for r in ranks):
             raise ValueError("rank is 0 (Easy) to 4 (Expert+)")
+        level = req.get("level", "raise")
+        if level not in ("raise", "all", "none"):
+            raise ValueError('level is "raise" (the default), "all" or "none"')
         if len(set(ranks)) != len(ranks):
             raise ValueError("each rank at most once in ranks")
         with self.lock:
             model = self.model(mid)
             writers = [Writer(model, self.dev, r, req.get("char", "Standard"),
-                              float(req.get("temperature", 0.9)), int(req.get("seed", 1))) for r in ranks]
+                              float(req.get("temperature", 0.9)), int(req.get("seed", 1)),
+                              rest_guard=bool(req.get("restGuard", True))) for r in ranks]
             s = Session(uuid.uuid4().hex[:12], mid, writers, mode, hop, lookahead)
+            s.mel.level = None if level == "none" else level
             self.sessions[s.id] = s
         return s
 
