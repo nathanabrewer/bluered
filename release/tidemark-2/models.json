@@ -1,0 +1,21 @@
+{
+ "format": "bluered-map-maker/1",
+ "release": "tidemark-2",
+ "source": "https://github.com/nathanabrewer/bluered/releases/tag/tidemark-2",
+ "default": "tidemark-2",
+ "models": [
+  {
+   "id": "tidemark-2",
+   "label": "Tidemark 2",
+   "version": "2",
+   "file": "tidemark-2.safetensors",
+   "parameters": 61302976,
+   "bytes": 245238656,
+   "sha256": "d8e6732a6d2de2667763b6be6fc078cc939d81e91dfd3445052af77e867e4011",
+   "url": "https://github.com/nathanabrewer/bluered/releases/download/tidemark-2/tidemark-2.safetensors",
+   "licence": "bluered weights licence v1: personal, non-commercial use; no redistribution (https://github.com/nathanabrewer/bluered/blob/main/WEIGHTS-LICENSE.md)",
+   "trained_on": "The bluered base (30,615 maps by community mappers), then tuned on 80 level charts from 29 of the best-rated community maps that keep notes going while the music plays, with their audio played louder and quieter (the list is in CREDITS.md). The file holds no maps or audio."
+  }
+ ],
+ "licence": "bluered weights licence v1: personal, non-commercial use; no redistribution (https://github.com/nathanabrewer/bluered/blob/main/WEIGHTS-LICENSE.md)"
+}

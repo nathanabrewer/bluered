@@ -3,8 +3,9 @@
 Copyright (c) 2026 The bluered authors.
 
 This licence covers the files `bluered-small-v1.safetensors`,
-`bluered-base-v1.safetensors` and `bluered-large-v1.safetensors` ("the weights"). The
-code in this repository has its own licence (MIT, in `LICENSE`).
+`bluered-base-v1.safetensors`, `bluered-large-v1.safetensors` and
+`tidemark-2.safetensors` ("the weights"). The code in this repository has its own
+licence (MIT, in `LICENSE`).
 
 1. **Use.** You may download the weights and use them on your own devices, for your
    own personal, non-commercial use: making maps for yourself, including in apps that

@@ -1,8 +1,11 @@
-# bluered map makers, version 1
+# bluered map makers
 
 **bluered small, base and large** write rhythm-game maps from music. Given a song's
 audio and a difficulty, they write a whole level: the moment, colour, lane, row and cut
 direction of every target, plus bombs, walls and a note speed.
+
+**Tidemark 2** is bluered base tuned further, so that it keeps the targets coming
+through quiet music (see [Tidemark 2](#tidemark-2)).
 
 These weights are offered for download under the terms in [Licence](#licence). They
 are not open weights.
@@ -15,6 +18,11 @@ From the [bluered-v1 release](https://github.com/nathanabrewer/bluered/releases/
 - [bluered-small-v1.safetensors](https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/bluered-small-v1.safetensors) (106 MB).
 - [bluered-large-v1.safetensors](https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/bluered-large-v1.safetensors) (811 MB).
 - [models.json](https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/models.json) and [SHA256SUMS.txt](https://github.com/nathanabrewer/bluered/releases/download/bluered-v1/SHA256SUMS.txt).
+
+From the [tidemark-2 release](https://github.com/nathanabrewer/bluered/releases/tag/tidemark-2):
+
+- [tidemark-2.safetensors](https://github.com/nathanabrewer/bluered/releases/download/tidemark-2/tidemark-2.safetensors) (245 MB).
+- [models.json](https://github.com/nathanabrewer/bluered/releases/download/tidemark-2/models.json), [SHA256SUMS.txt](https://github.com/nathanabrewer/bluered/releases/download/tidemark-2/SHA256SUMS.txt) and [CREDITS.md](release/tidemark-2/CREDITS.md), the community maps it was tuned on.
 
 ## The files
 
@@ -105,6 +113,36 @@ generated map is scored against the community mapper's map of the same song.
   flow breaks per 100 swings), but more monotone: more straight back-and-forth, fewer
   90° turns.
 
+## Tidemark 2
+
+- **What it is:** bluered base, the same network and file size, tuned further for 3,400
+  steps. It runs with the same runtime and takes the same requests.
+- **What it was tuned on:** 80 level charts from 29 best-rated community maps, chosen
+  because they keep targets coming whenever the music plays. The list and the rule are
+  in [CREDITS.md](release/tidemark-2/CREDITS.md). None of the 16 held-out songs is among
+  them.
+- **How:** each training window's audio was played at a random loudness, from about
+  13 dB quieter to 2 dB louder. A window where the chart left the playing music without
+  targets was drawn again.
+- **Why:** bluered base, and an earlier tuning without the loudness step, sometimes went
+  quiet for long stretches when the music was quiet. Measured on 55 songs outside the
+  training data, at all 5 levels (275 maps), as this runtime reads them: a map counts as
+  leaving the music bare when under 80 % of the audible music has a target within a
+  second, or when it goes silent for more than 20 s.
+  - Tidemark 2 left the music bare in 5 of the 275 maps; the earlier tuning in 23.
+  - At Easy and Expert+, the two levels where bluered base was measured too, bluered
+    base left it bare in 4 of 110 maps and Tidemark 2 in 2.
+- **Scores** on the 16 held-out songs at Expert and Expert+ (32 maps), counted as in the
+  table above: timing F1 0.70 and colour F1 0.45, where bluered base has 0.66 and 0.42.
+  - Level by level, against bluered base on the same machine, timing F1 rose by 0.07 at
+    Easy, 0.06 at Normal, 0.02 at Hard and 0.05 at Expert+. The Normal and Expert+
+    gains hold across the songs (their 95 % intervals stay above zero); the Easy and Hard
+    gains are within the spread between songs.
+  - These scores were taken with two settings this runtime does not have yet: a quiet
+    song is first brought to the loudness of the training songs, and a guard breaks any
+    silence over 10 s while the music plays.
+- **Still weak:** some quiet passages still get rests of 12 to 17 seconds.
+
 ## Limitations
 
 - **Song structure:** the models hear 8 seconds at a time with 2 seconds of the map
@@ -128,6 +166,9 @@ folder.
     # a map folder (Info.dat, the level and the song) for one song:
     python3 -I runtime/generate.py --ckpt models/bluered-base-v1.safetensors --audio song.mp3 \
         --title "Title" --artist "Artist" --diff ExpertPlus
+    # Tidemark 2 is its own release: keep its file and its models.json in a folder of
+    # their own, such as tidemark-2/, and pass --ckpt tidemark-2/tidemark-2.safetensors,
+    # or --model-dir tidemark-2 to the service below.
     # the local service for apps and web pages on the same computer:
     python3 -I runtime/live.py serve
     # check the live writer against generate.py with one song (a few minutes):
