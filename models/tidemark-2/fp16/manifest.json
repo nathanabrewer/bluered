@@ -1,0 +1,61 @@
+{
+ "model": "tidemark-2",
+ "precision": "fp16",
+ "partBytes": 50000000,
+ "files": {
+  "encoder.onnx": {
+   "bytes": 52880546,
+   "sha256": "9d6e2de5951b37ed3e4f7ee8e5fac9b61e31a9537444a84e482b5633301c643e",
+   "parts": [
+    {
+     "name": "encoder.onnx.part000",
+     "bytes": 50000000,
+     "sha256": "2717b5bf8e94628a2175e34e2224f3973095f96fbca31d33eaac5bdbdd68f323"
+    },
+    {
+     "name": "encoder.onnx.part001",
+     "bytes": 2880546,
+     "sha256": "8f02f58e5fa87374bbbd27c11cc513e1813b7a8f16403597497f503a1eef1e3f"
+    }
+   ]
+  },
+  "audio_keys.onnx": {
+   "bytes": 8421766,
+   "sha256": "273d212c787eed930daf67b4ac2c696e57e58a5f3927900cec9b905f36015ded",
+   "parts": [
+    {
+     "name": "audio_keys.onnx.part000",
+     "bytes": 8421766,
+     "sha256": "273d212c787eed930daf67b4ac2c696e57e58a5f3927900cec9b905f36015ded"
+    }
+   ]
+  },
+  "step.onnx": {
+   "bytes": 62011351,
+   "sha256": "66c2779b15a0cd6a99912ce766a27bf39bbb64b5ce2d8af862954ed97ae162e5",
+   "parts": [
+    {
+     "name": "step.onnx.part000",
+     "bytes": 50000000,
+     "sha256": "4d9302aae378bf4c1076bb660d33591e0f343137b952c9355a023fc60c5e18ee"
+    },
+    {
+     "name": "step.onnx.part001",
+     "bytes": 12011351,
+     "sha256": "067402d19203aa30705201ff3fbfa27b4d73f6a810ab64bf406e19a3426f04f9"
+    }
+   ]
+  },
+  "mel_filters.bin": {
+   "bytes": 393600,
+   "sha256": "55a7aedd4524d8837e31d5a7ec9f2683b16634af5cd7438df2401e9bc2d3b9ee",
+   "parts": [
+    {
+     "name": "mel_filters.bin",
+     "bytes": 393600,
+     "sha256": "55a7aedd4524d8837e31d5a7ec9f2683b16634af5cd7438df2401e9bc2d3b9ee"
+    }
+   ]
+  }
+ }
+}

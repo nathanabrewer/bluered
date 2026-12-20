@@ -1,0 +1,66 @@
+{
+ "model": "bluered-large",
+ "precision": "int8",
+ "partBytes": 50000000,
+ "files": {
+  "encoder.onnx": {
+   "bytes": 94918086,
+   "sha256": "62644bd32b87e055ed2a0e22988e17be4525e12fe2b216186f16e0822348f49a",
+   "parts": [
+    {
+     "name": "encoder.onnx.part000",
+     "bytes": 50000000,
+     "sha256": "eeeb9b1fefef7d95f53fd229126bf75c658d95f23e9b16ab72d8691b680a2783"
+    },
+    {
+     "name": "encoder.onnx.part001",
+     "bytes": 44918086,
+     "sha256": "ce3e4be47efe769c6151082ae84ae1ccd5570a153d39e24da41816b786be3451"
+    }
+   ]
+  },
+  "audio_keys.onnx": {
+   "bytes": 14267987,
+   "sha256": "af6fd8eac307063e1ede6cd7d11625361263709ed7d958080b0164a4b97ba043",
+   "parts": [
+    {
+     "name": "audio_keys.onnx.part000",
+     "bytes": 14267987,
+     "sha256": "af6fd8eac307063e1ede6cd7d11625361263709ed7d958080b0164a4b97ba043"
+    }
+   ]
+  },
+  "step.onnx": {
+   "bytes": 106826892,
+   "sha256": "d7ca1d94df6fdacbca2be09e14129207baeaf65e72d9dc8701f51e0c0f16daf6",
+   "parts": [
+    {
+     "name": "step.onnx.part000",
+     "bytes": 50000000,
+     "sha256": "0c0451073d16c5d295f6324133555aa08767a7f8c82227b86f07a69a6676f3be"
+    },
+    {
+     "name": "step.onnx.part001",
+     "bytes": 50000000,
+     "sha256": "bbe4ccc31b1b06f0303aa82b12fdc12aba8f4d05744b7d6ae77350e43f291b0c"
+    },
+    {
+     "name": "step.onnx.part002",
+     "bytes": 6826892,
+     "sha256": "a7287ff4ab00493c19e630ff4b36179a18ccdc62cfbfbac7c91c82db8a9d36d4"
+    }
+   ]
+  },
+  "mel_filters.bin": {
+   "bytes": 393600,
+   "sha256": "55a7aedd4524d8837e31d5a7ec9f2683b16634af5cd7438df2401e9bc2d3b9ee",
+   "parts": [
+    {
+     "name": "mel_filters.bin",
+     "bytes": 393600,
+     "sha256": "55a7aedd4524d8837e31d5a7ec9f2683b16634af5cd7438df2401e9bc2d3b9ee"
+    }
+   ]
+  }
+ }
+}

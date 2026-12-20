@@ -1,0 +1,29 @@
+{
+ "format": "beatmap-explorer web-model, cut into parts",
+ "models": [
+  {
+   "id": "tidemark-2",
+   "name": "Tidemark 2",
+   "precision": "int8",
+   "path": "models/tidemark-2/int8/",
+   "downloadBytes": 69167834,
+   "parameters": 61302976
+  },
+  {
+   "id": "tidemark-2",
+   "name": "Tidemark 2",
+   "precision": "fp16",
+   "path": "models/tidemark-2/fp16/",
+   "downloadBytes": 123707263,
+   "parameters": 61302976
+  },
+  {
+   "id": "bluered-large",
+   "name": "bluered-large",
+   "precision": "int8",
+   "path": "models/bluered-large/int8/",
+   "downloadBytes": 216406565,
+   "parameters": 202742976
+  }
+ ]
+}
